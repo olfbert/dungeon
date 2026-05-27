@@ -424,7 +424,7 @@ html,body{
     <div class="act-btn" id="actAtk"><span class="ai">⚔️</span><span class="al">Angriff</span></div>
     <div class="act-btn" id="actSpl"><span class="ai">🔮</span><span class="al">Zauber</span></div>
     <div class="act-btn" id="actPot"><span class="ai">🧪</span><span class="al">Trank</span></div>
-    <div class="act-btn" id="actInv"><span class="ai">🎒</span><span class="al">Inventar</span></div>
+    <div class="act-btn" id="actInt"><span class="ai">🔑</span><span class="al">Aktion</span></div>
   </div>
   <div class="ctrl-grid" id="ctrlGrid">
     <div class="cbtn" id="cTL">↺<span class="cl">Drehen</span></div>
@@ -432,7 +432,7 @@ html,body{
     <div class="cbtn" id="cTR">↻<span class="cl">Drehen</span></div>
     <div class="cbtn" id="cSL">◄<span class="cl">Seite</span></div>
     <div class="cbtn" id="cBK">▼<span class="cl">Zurück</span></div>
-    <div class="cbtn" id="cSR">►<span class="cl">Seite</span></div>
+    <div class="cbtn" id="cSR" style="font-size:16px">🎒<span class="cl">Inventar</span></div>
   </div>
 </div>
 
@@ -788,64 +788,58 @@ const R=(()=>{
       const dist=side===0?(mx-p.x+(1-stX)/2)/rdx:(my-p.y+(1-stY)/2)/rdy;
       zB[col]=dist;wallStrip(col,H/dist|0,dist,side,tile);
     }
-    // ── Sprites (corrected camera-space projection) ──
-    // Camera plane is perpendicular to direction:
-    //   planeX = -sinD * pL,  planeY = cosD * pL
+    // ── Floor sprites: torches, water, traps, chests (non-wall tiles visible from floor) ──
+    const floorSprites=[];
+    for(let fy=0;fy<mH;fy++){
+      for(let fx=0;fx<mW;fx++){
+        const ft=map[fy][fx];
+        if(ft===T.TORCH||ft===T.WATER||ft===T.PORTAL){
+          const sx=fx+0.5, sy=fy+0.5;
+          const fdx=sx-p.x, fdy=sy-p.y;
+          floorSprites.push({x:sx,y:sy,icon:TM[ft].icon,dist:fdx*fdx+fdy*fdy});
+        }
+      }
+    }
+    // Also enemy drops and live enemies
+    G.enemies.forEach(e=>{if(e.alive)floorSprites.push({x:e.x,y:e.y,icon:e.icon,dist:(e.x-p.x)**2+(e.y-p.y)**2});});
+    G.drops.forEach(d=>{const dx=d.x-p.x,dy=d.y-p.y;floorSprites.push({x:d.x,y:d.y,icon:d.item.icon,dist:dx*dx+dy*dy});});
+    floorSprites.sort((a,b)=>b.dist-a.dist);
+
+    // Camera plane vectors (perpendicular to view direction)
     const planeX = -sinD * pL;
     const planeY =  cosD * pL;
+    // det of camera matrix = pL (always positive)
+    const det = pL;
 
-    const spr=[];
-    G.enemies.forEach(e=>{if(e.alive)spr.push({x:e.x,y:e.y,icon:e.icon});});
-    G.drops.forEach(d=>spr.push({x:d.x,y:d.y,icon:d.item.icon}));
-    spr.forEach(s=>{const dx=s.x-p.x,dy=s.y-p.y;s.dist=dx*dx+dy*dy;});
-    spr.sort((a,b)=>b.dist-a.dist);
-
-    spr.forEach(s=>{
-      const spriteDX = s.x - p.x;
-      const spriteDY = s.y - p.y;
-
-      // Inverse of the 2x2 camera matrix
-      // | cosD   planeX |
-      // | sinD   planeY |
-      // det = cosD*planeY - planeX*sinD
-      const det = cosD * planeY - planeX * sinD;
-      if(Math.abs(det) < 1e-6) return;
-
-      // Transform sprite into camera space
-      const tx = (planeY * spriteDX - planeX * spriteDY) / det;
-      const ty = (-sinD  * spriteDX + cosD   * spriteDY) / det;
-
-      // ty is depth — must be positive (in front of camera)
-      if(ty <= 0.15) return;
-
-      // Screen x of sprite center
-      const spriteScreenX = Math.floor((W / 2) * (1 + tx / ty));
-
-      // Sprite size on screen
-      const spriteH = Math.max(1, Math.abs(Math.floor(H / ty)));
-      const spriteW = spriteH; // square sprites
-
-      const drawY1 = Math.max(0, (H - spriteH) >> 1);
-      const drawY2 = Math.min(H, (H + spriteH) >> 1);
-      const drawX1 = Math.max(0, spriteScreenX - (spriteW >> 1));
-      const drawX2 = Math.min(W, spriteScreenX + (spriteW >> 1));
+    floorSprites.forEach(s=>{
+      const sdx = s.x - p.x;
+      const sdy = s.y - p.y;
+      // Transform to camera space using inverse camera matrix
+      // invMatrix = (1/det) * [[planeY, -planeX],[-sinD, cosD]]
+      const transformX = (planeY * sdx - planeX * sdy) / det;
+      const transformY = (-sinD * sdx + cosD * sdy) / det;
+      // transformY = depth (must be > 0 = in front)
+      if(transformY <= 0.1) return;
+      // Screen X position
+      const sprScreenX = Math.floor((W / 2) * (1 + transformX / transformY));
+      const sprH = Math.max(1, Math.abs(Math.floor(H / transformY)));
+      const drawY1 = Math.max(0, (H - sprH) >> 1);
+      const drawY2 = Math.min(H, (H + sprH) >> 1);
+      const drawX1 = Math.max(0, sprScreenX - (sprH >> 1));
+      const drawX2 = Math.min(W, sprScreenX + (sprH >> 1));
       if(drawX2 <= drawX1) return;
-
-      // Z-buffer check — only draw if not fully behind a wall
-      let vis = false;
-      for(let sx2 = drawX1; sx2 < drawX2; sx2++){
-        if(zB[sx2] > ty){ vis = true; break; }
-      }
+      // Z-buffer: skip if wall is closer
+      let vis=false;
+      for(let sx2=drawX1;sx2<drawX2;sx2++){if(zB[sx2]>transformY){vis=true;break;}}
       if(!vis) return;
-
-      const fog = Math.min(0.88, ty * (G.dungeon?.fog || 0.036));
-      cx.globalAlpha = Math.max(0.15, 1 - fog);
-      const fontSize = Math.max(12, Math.min(spriteH, 56));
-      cx.font = `${fontSize}px serif`;
-      cx.textAlign = 'center';
-      cx.textBaseline = 'middle';
-      cx.fillText(s.icon, spriteScreenX, (drawY1 + drawY2) >> 1);
-      cx.globalAlpha = 1;
+      const fog=Math.min(0.9, transformY*(G.dungeon?.fog||0.036));
+      cx.globalAlpha=Math.max(0.12,1-fog);
+      const fs=Math.max(10,Math.min(sprH,60));
+      cx.font=`${fs}px serif`;
+      cx.textAlign='center';
+      cx.textBaseline='middle';
+      cx.fillText(s.icon, sprScreenX, (drawY1+drawY2)>>1);
+      cx.globalAlpha=1;
     });
     // Weapon bob
     if(G.player.eq.weapon){const wd=ITEMS.find(i=>i.id===G.player.eq.weapon.id);if(wd){const bob=Math.sin(Date.now()*.004)*3;cx.font=`${H*.16|0}px serif`;cx.textAlign='right';cx.textBaseline='bottom';cx.globalAlpha=.88;cx.fillText(wd.icon,W-3,H-3+bob);cx.globalAlpha=1;}}
@@ -880,7 +874,38 @@ const R=(()=>{
 //  COLLISION + MOVEMENT
 // ════════════════════════════════════════════════════════
 function solid(x,y){const map=G.dungeon?.map;if(!map)return true;const m=0.22;for(const[cx,cy]of[[x-m,y-m],[x+m,y-m],[x-m,y+m],[x+m,y+m]]){const mx=cx|0,my=cy|0;if(my<0||my>=map.length||mx<0||mx>=map[0].length)return true;if(TM[map[my][mx]]?.solid)return true;}return false;}
-function stepOn(x,y){const map=G.dungeon?.map;if(!map)return;const mx=x|0,my=y|0;if(my<0||my>=map.length||mx<0||mx>=map[0].length)return;const tile=map[my][mx],key=`${mx},${my}`;if((tile===T.STAIR_D||tile===T.STAIR_U)&&!G.chests[key+'_st']){G.chests[key+'_st']=true;popup('Eine Treppe…\nWeitere Ebenen folgen!',2500);}if(tile===T.CHEST&&!G.chests[key]){G.chests[key]=true;openChest();}if(tile===T.TRAP&&!G.traps[key]){G.traps[key]=true;trapHit();}}
+function stepOn(x,y){
+  const map=G.dungeon?.map;if(!map)return;
+  const mx=x|0,my=y|0;
+  if(my<0||my>=map.length||mx<0||mx>=map[0].length)return;
+  const tile=map[my][mx],key=`${mx},${my}`;
+  if((tile===T.STAIR_D||tile===T.STAIR_U)&&!G.chests[key+'_st']){G.chests[key+'_st']=true;popup('Eine Treppe…\nWeitere Ebenen folgen!',2500);}
+  if(tile===T.CHEST&&!G.chests[key]){G.chests[key]=true;openChest(key);}
+  if(tile===T.TRAP&&!G.traps[key]){G.traps[key]=true;trapHit();}
+}
+
+// Interact with tile the player is facing (doors, secret walls)
+function interact(){
+  const p=G.player;
+  const map=G.dungeon?.map;if(!map)return;
+  // Check cell in front of player
+  const fx=Math.floor(p.x+Math.cos(p.dir)*0.7);
+  const fy=Math.floor(p.y+Math.sin(p.dir)*0.7);
+  if(fy<0||fy>=map.length||fx<0||fx>=map[0].length)return;
+  const tile=map[fy][fx];
+  if(tile===T.DOOR){
+    map[fy][fx]=T.EMPTY;
+    popup('🚪 Tür geöffnet!',1200);
+    log('🚪 Tür geöffnet!');
+  } else if(tile===T.SECRET){
+    map[fy][fx]=T.EMPTY;
+    popup('🔲 Geheimgang entdeckt!',2000);
+    log('🔲 Geheimgang entdeckt!','loot');
+    notify('Geheimgang!');
+  } else {
+    popup('Nichts zu interagieren.',800);
+  }
+}
 
 const held={};
 function applyMovement(dt){
@@ -936,7 +961,25 @@ function castSpell(spell){const p=G.player;if(p.mp<spell.mp){popup('Nicht genug 
 
 function usePotion(){const p=G.player,idx=p.inv.findIndex(i=>i?.type==='potion');if(idx<0){popup('Keine Tränke!',1200);return;}const pot=p.inv[idx],def=ITEMS.find(i=>i.id===pot.id)||pot;if(def.fx==='heal'){p.hp=Math.min(p.hpMax,p.hp+def.val);log(`+${def.val} LP`,'heal');popup(`+${def.val} LP`,1000);}else if(def.fx==='mana'){p.mp=Math.min(p.mpMax,p.mp+def.val);log(`+${def.val} AE`,'heal');}else if(def.fx==='cure'){p.poison=false;log('Vergiftung geheilt','heal');}if((pot.count||1)>1)pot.count--;else p.inv[idx]=null;updateHUD();saveGame();}
 
-function openChest(){const pool=['hp_pot','mp_pot','torch_i','rusty_sword','short_sword'];const g=5+Math.random()*20|0;G.player.gold+=g;log(`📦 Truhe! +${g} Gold`,'loot');const n=1+Math.random()*2|0;for(let i=0;i<n;i++){const def=ITEMS.find(x=>x.id===pool[Math.random()*pool.length|0]);if(def)addInv({...def,uid:Date.now()+i,count:1});}if(Math.random()<0.07){const u=ITEMS.filter(i=>i.q==='unique');const uu=u[Math.random()*u.length|0];if(uu){addInv({...uu,uid:Date.now()+99,count:1});log(`✨ EINZIGARTIG: ${uu.name}!`,'loot');}}updateHUD();saveGame();}
+function openChest(key){
+  // Check if dungeon has custom loot for this chest position
+  const customLoot = G.dungeon?.chestLoot?.[key];
+  const g=5+Math.random()*20|0;
+  G.player.gold+=g;
+  log(`📦 Truhe! +${g} Gold`,'loot');
+  if(customLoot && customLoot.length>0){
+    customLoot.forEach(id=>{
+      const def=ITEMS.find(i=>i.id===id);
+      if(def)addInv({...def,uid:Date.now()+Math.random()*999|0,count:1});
+    });
+  } else {
+    const pool=['hp_pot','mp_pot','torch_i','rusty_sword','short_sword'];
+    const n=1+Math.random()*2|0;
+    for(let i=0;i<n;i++){const def=ITEMS.find(x=>x.id===pool[Math.random()*pool.length|0]);if(def)addInv({...def,uid:Date.now()+i,count:1});}
+    if(Math.random()<0.07){const u=ITEMS.filter(i=>i.q==='unique');const uu=u[Math.random()*u.length|0];if(uu){addInv({...uu,uid:Date.now()+99,count:1});log(`✨ EINZIGARTIG: ${uu.name}!`,'loot');}}
+  }
+  updateHUD();saveGame();
+}
 
 function trapHit(){const dmg=5+Math.random()*10|0;G.player.hp=Math.max(0,G.player.hp-dmg);log(`⚡ Falle! −${dmg} LP`,'dmg');popup(`⚡ FALLE! −${dmg} LP`,1500);updateHUD();if(G.player.hp<=0)playerDie();}
 
@@ -1062,13 +1105,16 @@ function openGameMenu(){
 function closeGameMenu(){ $('O_menu').classList.remove('on'); }
 
 function bindControls(){
-  [['cFW','fw'],['cBK','bk'],['cSL','sl'],['cSR','sr'],['cTL','tl'],['cTR','tr']].forEach(([id,k])=>{
+  // Movement buttons — cSR now opens inventory instead of strafe right
+  [['cFW','fw'],['cBK','bk'],['cSL','sl'],['cTL','tl'],['cTR','tr']].forEach(([id,k])=>{
     const el=$(id);if(!el)return;
     const dn=e=>{e.preventDefault();held[k]=true;el.classList.add('dn');};
     const up=e=>{e.preventDefault();held[k]=false;el.classList.remove('dn');};
     el.addEventListener('touchstart',dn,{passive:false});el.addEventListener('touchend',up,{passive:false});el.addEventListener('touchcancel',up,{passive:false});
     el.addEventListener('mousedown',dn);el.addEventListener('mouseup',up);el.addEventListener('mouseleave',up);
   });
+  // Inventory button (bottom-right control)
+  $('cSR').addEventListener('click',()=>{renderInv();$('O_inv').classList.add('on');});
 
   // In-game menu button
   $('btnMenuOpen').addEventListener('click', openGameMenu);
@@ -1104,10 +1150,11 @@ function bindControls(){
     const p=G.player;const near=G.enemies.filter(e=>e.alive).sort((a,b)=>((a.x-p.x)**2+(a.y-p.y)**2)-((b.x-p.x)**2+(b.y-p.y)**2))[0];
     if(near&&(near.x-p.x)**2+(near.y-p.y)**2<8){G.target=near;doAttack(near);}else popup('Kein Feind in Reichweite!',1200);
   });
+  $('actInt').addEventListener('click', interact);
   $('actSpl').addEventListener('click',openSpellPicker);
   $('spellClose').addEventListener('click',()=>$('O_spell').classList.remove('on'));
   $('actPot').addEventListener('click',usePotion);
-  $('actInv').addEventListener('click',()=>{renderInv();$('O_inv').classList.add('on');});
+  $('actInv')?.addEventListener('click',()=>{renderInv();$('O_inv').classList.add('on');});
   $('invX').addEventListener('click',()=>$('O_inv').classList.remove('on'));
 
   window.addEventListener('keydown',e=>{const km={w:'fw',s:'bk',a:'tl',d:'tr',q:'sl',e:'sr',ArrowUp:'fw',ArrowDown:'bk',ArrowLeft:'tl',ArrowRight:'tr'};if(km[e.key]){held[km[e.key]]=true;e.preventDefault();}if(e.key==='i'){renderInv();$('O_inv').classList.toggle('on');}if(e.key==='Escape')openGameMenu();if(e.key===' '){e.preventDefault();$('actAtk').click();}if(e.key==='p')usePotion();});
@@ -1124,58 +1171,175 @@ const cA={MUT:11,KLU:11,CHA:11,FIN:11,GEW:11,KON:11,KRF:11};
 function buildAttrUI(){const g=$('attrGrid');g.innerHTML='';AK.forEach((k,i)=>{const row=document.createElement('div');row.className='attr-row';row.innerHTML=`<div class="attr-nm">${AN[i]}</div><div class="attr-v" id="av_${k}">${cA[k]}</div><div class="attr-bg"><div class="attr-fill" id="ab_${k}" style="width:${cA[k]/20*100}%"></div></div><div class="attr-btns"><div class="abtn" data-k="${k}" data-d="-1">−</div><div class="abtn" data-k="${k}" data-d="1">+</div></div>`;g.appendChild(row);});g.querySelectorAll('.abtn').forEach(b=>{b.addEventListener('click',()=>{const k=b.dataset.k,d=parseInt(b.dataset.d);if(d>0&&freeP<=0)return;if(d<0&&cA[k]<=8)return;if(d>0&&cA[k]>=18)return;cA[k]+=d;freeP-=d;$('av_'+k).textContent=cA[k];$('ab_'+k).style.width=(cA[k]/20*100)+'%';$('ptsLeft').textContent=freeP;});});}
 
 // ════════════════════════════════════════════════════════
-//  EDITOR
+//  EDITOR — with chest/spawn configuration
 // ════════════════════════════════════════════════════════
 const ED=(()=>{
-  let cv,cx,map,W=16,H=16,cs,sel=T.WALL,drawing=false,rdy=false;
+  let cv,cx,mapTiles,mapObjects,W=16,H=16,cs,sel=T.WALL,drawing=false,rdy=false;
+
   function init(){if(rdy)return;rdy=true;cv=$('edCanvas');cx=cv.getContext('2d');mkMap(16,16);buildPal();bindEv();}
-  function mkMap(w,h){W=w;H=h;map=Array.from({length:h},(_,y)=>Array.from({length:w},(_,x)=>(x===0||y===0||x===w-1||y===h-1)?T.WALL:T.EMPTY));draw();}
+
+  function mkMap(w,h){
+    W=w;H=h;
+    mapTiles=Array.from({length:h},(_,y)=>Array.from({length:w},(_,x)=>(x===0||y===0||x===w-1||y===h-1)?T.WALL:T.EMPTY));
+    mapObjects=Array.from({length:h},()=>Array.from({length:w},()=>null));
+    draw();
+  }
+
   function resz(){if(!cv)return;const p=cv.parentElement;cv.width=p.clientWidth;cv.height=p.clientHeight;cs=Math.min((cv.width/W)|0,(cv.height/H)|0)||1;draw();}
-  function draw(){if(!cx)return;cx.fillStyle='#060408';cx.fillRect(0,0,cv.width,cv.height);for(let y=0;y<H;y++)for(let x=0;x<W;x++){const t=map[y][x];cx.fillStyle=TM[t]?.color||'#111';cx.fillRect(x*cs,y*cs,cs-1,cs-1);if(t!==T.EMPTY&&t!==T.WALL&&cs>12){cx.font=`${cs*.6|0}px serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText(TM[t]?.icon||'?',x*cs+cs/2,y*cs+cs/2);}}}
-  function cell(e){const r=cv.getBoundingClientRect();const scX=cv.width/r.width,scY=cv.height/r.height;const cx2=(e.touches?.[0]?.clientX??e.clientX)-r.left;const cy2=(e.touches?.[0]?.clientY??e.clientY)-r.top;return{x:(cx2*scX/cs)|0,y:(cy2*scY/cs)|0};}
-  function paint(e){const{x,y}=cell(e);if(x<0||y<0||x>=W||y>=H)return;map[y][x]=e.shiftKey?T.EMPTY:sel;draw();}
-  function showEdTip(meta, btn){
-    const tip=$('edTip');
-    if(!meta||!tip)return;
+
+  function draw(){
+    if(!cx)return;
+    cx.fillStyle='#060408';cx.fillRect(0,0,cv.width,cv.height);
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+      const t=mapTiles[y][x];
+      cx.fillStyle=TM[t]?.color||'#111';cx.fillRect(x*cs,y*cs,cs-1,cs-1);
+      if(cs>10&&t!==T.EMPTY&&t!==T.WALL){
+        cx.font=`${Math.max(10,cs*.6|0)}px serif`;cx.textAlign='center';cx.textBaseline='middle';
+        cx.fillText(TM[t]?.icon||'?',x*cs+cs/2,y*cs+cs/2);
+      }
+      const obj=mapObjects[y][x];
+      if(obj&&cs>8){
+        cx.fillStyle=obj.type==='spawn'?'#ff4444':'#ffcc00';
+        cx.beginPath();cx.arc(x*cs+cs-4,y*cs+4,3,0,Math.PI*2);cx.fill();
+      }
+    }
+    cx.strokeStyle='rgba(255,255,255,.05)';cx.lineWidth=.5;
+    for(let y=0;y<=H;y++){cx.beginPath();cx.moveTo(0,y*cs);cx.lineTo(W*cs,y*cs);cx.stroke();}
+    for(let x=0;x<=W;x++){cx.beginPath();cx.moveTo(x*cs,0);cx.lineTo(x*cs,H*cs);cx.stroke();}
+  }
+
+  function getCell(e){
+    const r=cv.getBoundingClientRect();
+    const scX=cv.width/r.width,scY=cv.height/r.height;
+    const ex=(e.touches?.[0]?.clientX??e.clientX)-r.left;
+    const ey=(e.touches?.[0]?.clientY??e.clientY)-r.top;
+    return{x:(ex*scX/cs)|0,y:(ey*scY/cs)|0};
+  }
+
+  function paint(e){
+    const{x,y}=getCell(e);if(x<0||y<0||x>=W||y>=H)return;
+    if(e.shiftKey){mapTiles[y][x]=T.EMPTY;mapObjects[y][x]=null;}
+    else mapTiles[y][x]=sel;
+    draw();
+  }
+
+  function onTap(e){
+    const{x,y}=getCell(e);if(x<0||y<0||x>=W||y>=H)return;
+    const t=mapTiles[y][x];
+    if(t===T.CHEST)openChestCfg(x,y);
+    else if(t===T.SPAWN)openSpawnCfg(x,y);
+    else paint(e);
+  }
+
+  function openChestCfg(x,y){
+    const obj=mapObjects[y][x]||{type:'chest',loot:[]};
+    const existing=obj.loot||[];
+    const rows=ITEMS.filter(i=>i.type!=='gold').map(i=>
+      `<label style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #1a1215;cursor:pointer">
+        <input type="checkbox" value="${i.id}" ${existing.includes(i.id)?'checked':''} style="width:20px;height:20px;accent-color:#c8960c;flex-shrink:0">
+        <span style="font-size:22px">${i.icon}</span>
+        <div style="flex:1;min-width:0"><div style="font-size:12px;color:#d4b896">${i.name}</div><div style="font-size:10px;color:#7a6a54">${i.q}</div></div>
+      </label>`
+    ).join('');
+    showPanel(`📦 Kiste ${x},${y}`,`<div style="font-size:11px;color:#7a6a54;margin-bottom:10px;font-style:italic">Leer = zufälliger Loot</div>${rows}`,()=>{
+      const boxes=[...document.querySelectorAll('#edPanelBody input[type=checkbox]')];
+      mapObjects[y][x]={type:'chest',loot:boxes.filter(b=>b.checked).map(b=>b.value)};
+      draw();notify('Kisten-Inhalt gespeichert');
+    });
+  }
+
+  function openSpawnCfg(x,y){
+    const obj=mapObjects[y][x]||{type:'spawn',enemyType:'goblin'};
+    const rows=ENEMIES.map(e=>
+      `<label style="display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #1a1215;cursor:pointer">
+        <input type="radio" name="spawnR" value="${e.id}" ${(obj.enemyType||'goblin')===e.id?'checked':''} style="width:20px;height:20px;accent-color:#c8960c;flex-shrink:0">
+        <span style="font-size:24px">${e.icon}</span>
+        <div><div style="font-family:'Cinzel',serif;font-size:13px;color:#c8960c">${e.name}${e.boss?' 👾':''}</div>
+        <div style="font-size:10px;color:#7a6a54">LP ${e.hp} · ATK ${e.atk[0]}-${e.atk[1]} · XP ${e.xp}</div></div>
+      </label>`
+    ).join('');
+    showPanel(`👾 Spawn ${x},${y}`,rows,()=>{
+      const r=document.querySelector('#edPanelBody input[name=spawnR]:checked');
+      mapObjects[y][x]={type:'spawn',enemyType:r?r.value:'goblin'};
+      draw();notify('Spawn konfiguriert');
+    });
+  }
+
+  function showPanel(title,body,onOk){
+    let p=$('edPanel');
+    if(!p){p=document.createElement('div');p.id='edPanel';p.style.cssText='position:fixed;top:44px;right:0;bottom:0;width:min(280px,78vw);background:#110d0f;border-left:1px solid #3a2a1a;z-index:90;display:flex;flex-direction:column;overflow:hidden;';document.body.appendChild(p);}
+    p.innerHTML=`<div style="padding:11px 14px;background:#1a0d05;border-bottom:1px solid #3a2a1a;display:flex;justify-content:space-between;align-items:center;flex-shrink:0"><div style="font-family:'Cinzel',serif;color:#c8960c;font-size:13px;letter-spacing:1px">${title}</div><button onclick="document.getElementById('edPanel').style.display='none'" style="background:none;border:1px solid #3a2a1a;color:#7a6a54;font-size:16px;width:32px;height:32px;cursor:pointer;flex-shrink:0">✕</button></div><div id="edPanelBody" style="flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:8px 14px">${body}</div><div style="padding:10px 14px;border-top:1px solid #2a1a1a;flex-shrink:0"><button id="edPanelOk" style="width:100%;padding:13px;background:#1f1208;border:1px solid #c8960c;color:#c8960c;font-family:'Cinzel',serif;font-size:13px;cursor:pointer;letter-spacing:1px">✓ Übernehmen</button></div>`;
+    p.style.display='flex';
+    $('edPanelOk').addEventListener('click',()=>{onOk();p.style.display='none';});
+  }
+
+  function showEdTip(meta,btn){
+    const tip=$('edTip');if(!meta||!tip)return;
     tip.textContent=`${meta.icon}  ${meta.name}`;
-    // Position above the button
-    const r=btn.getBoundingClientRect();
-    tip.classList.add('on');
+    const r=btn.getBoundingClientRect();tip.classList.add('on');
     const tw=tip.offsetWidth;
-    tip.style.left=Math.min(window.innerWidth-tw-8, Math.max(8, r.left+r.width/2-tw/2))+'px';
+    tip.style.left=Math.min(window.innerWidth-tw-8,Math.max(8,r.left+r.width/2-tw/2))+'px';
     tip.style.top=(r.top-tip.offsetHeight-8)+'px';
-    clearTimeout(tip._t);
-    tip._t=setTimeout(()=>tip.classList.remove('on'),1800);
+    clearTimeout(tip._t);tip._t=setTimeout(()=>tip.classList.remove('on'),1800);
   }
 
   function buildPal(){
     const p=$('tilePal');p.innerHTML='';
     Object.entries(TM).forEach(([id,m])=>{
-      const b=document.createElement('div');
-      b.className='tbtn'+(parseInt(id)===sel?' sel':'');
-      b.title=m.name;
-      b.style.background=m.color;
-      b.textContent=m.icon;
-      b.addEventListener('click',()=>{
-        sel=parseInt(id);
-        p.querySelectorAll('.tbtn').forEach(x=>x.classList.remove('sel'));
-        b.classList.add('sel');
-        showEdTip(m, b);
-      });
+      const b=document.createElement('div');b.className='tbtn'+(parseInt(id)===sel?' sel':'');
+      b.title=m.name;b.style.background=m.color;b.textContent=m.icon;
+      b.addEventListener('click',()=>{sel=parseInt(id);p.querySelectorAll('.tbtn').forEach(x=>x.classList.remove('sel'));b.classList.add('sel');showEdTip(m,b);});
       p.appendChild(b);
     });
   }
+
+  let _tapT=null;
   function bindEv(){
-    cv.addEventListener('mousedown',e=>{drawing=true;paint(e);});cv.addEventListener('mousemove',e=>{if(drawing)paint(e);});cv.addEventListener('mouseup',()=>drawing=false);
-    cv.addEventListener('touchstart',e=>{e.preventDefault();drawing=true;paint(e);},{passive:false});cv.addEventListener('touchmove',e=>{e.preventDefault();if(drawing)paint(e);},{passive:false});cv.addEventListener('touchend',e=>{e.preventDefault();drawing=false;},{passive:false});
+    cv.addEventListener('mousedown',e=>{drawing=true;});
+    cv.addEventListener('mousemove',e=>{if(drawing)paint(e);});
+    cv.addEventListener('mouseup',e=>{drawing=false;});
+    cv.addEventListener('click',e=>{onTap(e);});
+    cv.addEventListener('touchstart',e=>{e.preventDefault();_tapT=Date.now();drawing=true;},{passive:false});
+    cv.addEventListener('touchmove',e=>{e.preventDefault();_tapT=null;if(drawing)paint(e);},{passive:false});
+    cv.addEventListener('touchend',e=>{
+      e.preventDefault();drawing=false;
+      if(_tapT&&Date.now()-_tapT<220){const t=e.changedTouches[0];onTap({touches:[t],clientX:t.clientX,clientY:t.clientY,shiftKey:false});}
+      _tapT=null;
+    },{passive:false});
+
+    function bld(){
+      const enemies=[],chestLoot={};
+      for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+        const obj=mapObjects[y][x];
+        if(obj?.type==='spawn')enemies.push({type:obj.enemyType,x:x+0.5,y:y+0.5});
+        if(obj?.type==='chest'&&obj.loot?.length)chestLoot[`${x},${y}`]=obj.loot;
+      }
+      return{enemies,chestLoot};
+    }
+
     $('edNew').addEventListener('click',()=>{if(confirm('Neue Karte?'))mkMap(16,16);});
-    $('edSave').addEventListener('click',async()=>{await DB.put('levels',{id:'custom_'+Date.now(),name:'Custom Level',width:W,height:H,map,ts:Date.now()});notify('Level gespeichert!');});
-    $('edLoad').addEventListener('click',async()=>{const lvs=await DB.getAll('levels');if(!lvs.length){notify('Keine Level gespeichert.');return;}const names=lvs.map((l,i)=>`${i+1}: ${l.name}`).join('\n');const c=prompt('Level:\n'+names);const idx=parseInt(c)-1;if(idx>=0&&idx<lvs.length){const lv=lvs[idx];W=lv.width;H=lv.height;map=lv.map;resz();}});
-    $('edEx').addEventListener('click',()=>{const b=new Blob([JSON.stringify({width:W,height:H,map},null,2)],{type:'application/json'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download='level.json';a.click();URL.revokeObjectURL(u);});
-    $('edIm').addEventListener('click',()=>{const inp=document.createElement('input');inp.type='file';inp.accept='.json';inp.addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>{try{const d=JSON.parse(ev.target.result);if(d.map){W=d.width||d.map[0].length;H=d.height||d.map.length;map=d.map;resz();notify('Importiert!');}}catch(err){alert('Fehler: '+err.message);}};r.readAsText(f);});inp.click();});
-    $('edFill').addEventListener('click',()=>{for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++)map[y][x]=T.EMPTY;draw();});
-    $('edClose').addEventListener('click',()=>showScr('S_title'));
-    $('edPlay').addEventListener('click',()=>{if(!G.player)G.player=mkPlayer('Testläufer','warrior',0,{});G.dungeon={...DEMO,map,enemies:[]};G.enemies=[];G.player.x=1.5;G.player.y=1.5;startGame();});
+    $('edSave').addEventListener('click',async()=>{const{enemies,chestLoot}=bld();await DB.put('levels',{id:'custom_'+Date.now(),name:'Custom Level',width:W,height:H,map:mapTiles,enemies,chestLoot,ts:Date.now()});notify('Level gespeichert!');});
+    $('edLoad').addEventListener('click',async()=>{
+      const lvs=await DB.getAll('levels');if(!lvs.length){notify('Keine Level gespeichert.');return;}
+      const names=lvs.map((l,i)=>`${i+1}: ${l.name}`).join('\n');const c=prompt('Level:\n'+names);const idx=parseInt(c)-1;
+      if(idx>=0&&idx<lvs.length){
+        const lv=lvs[idx];W=lv.width;H=lv.height;mapTiles=lv.map;
+        mapObjects=Array.from({length:H},()=>Array.from({length:W},()=>null));
+        (lv.enemies||[]).forEach(e=>{const x=e.x|0,y=e.y|0;if(y>=0&&y<H&&x>=0&&x<W)mapObjects[y][x]={type:'spawn',enemyType:e.type};});
+        if(lv.chestLoot)Object.entries(lv.chestLoot).forEach(([k,l])=>{const[x,y]=k.split(',').map(Number);if(y>=0&&y<H&&x>=0&&x<W)mapObjects[y][x]={type:'chest',loot:l};});
+        resz();
+      }
+    });
+    $('edEx').addEventListener('click',()=>{const{enemies,chestLoot}=bld();const b=new Blob([JSON.stringify({width:W,height:H,map:mapTiles,enemies,chestLoot},null,2)],{type:'application/json'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download='level.json';a.click();URL.revokeObjectURL(u);});
+    $('edIm').addEventListener('click',()=>{const inp=document.createElement('input');inp.type='file';inp.accept='.json';inp.addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>{try{const d=JSON.parse(ev.target.result);if(!d.map)return;W=d.width||d.map[0].length;H=d.height||d.map.length;mapTiles=d.map;mapObjects=Array.from({length:H},()=>Array.from({length:W},()=>null));(d.enemies||[]).forEach(e=>{const x=e.x|0,y=e.y|0;if(y>=0&&y<H&&x>=0&&x<W)mapObjects[y][x]={type:'spawn',enemyType:e.type};});if(d.chestLoot)Object.entries(d.chestLoot).forEach(([k,l])=>{const[x,y]=k.split(',').map(Number);if(y>=0&&y<H&&x>=0&&x<W)mapObjects[y][x]={type:'chest',loot:l};});resz();notify('Importiert!');}catch(err){alert('Fehler: '+err.message);}};r.readAsText(f);});inp.click();});
+    $('edFill').addEventListener('click',()=>{for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++)mapTiles[y][x]=T.EMPTY;draw();});
+    $('edClose').addEventListener('click',()=>{const p=$('edPanel');if(p)p.style.display='none';showScr('S_title');});
+    $('edPlay').addEventListener('click',()=>{
+      const{enemies,chestLoot}=bld();
+      if(!G.player)G.player=mkPlayer('Testläufer','warrior',0,{});
+      G.dungeon={...DEMO,map:mapTiles,enemies,chestLoot};G.enemies=[];G.drops=[];G.chests={};G.traps={};G.player.x=1.5;G.player.y=1.5;
+      const p=$('edPanel');if(p)p.style.display='none';startGame();
+    });
   }
   return{init,resz};
 })();

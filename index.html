@@ -766,13 +766,30 @@ const R=(()=>{
   function frame(){
     if(!cx||!G.dungeon||!G.player)return;
     const p=G.player,map=G.dungeon.map,mW=map[0].length,mH=map.length;
-    cx.fillStyle='#08050a';cx.fillRect(0,0,W,H/2);
-    cx.fillStyle='#110a08';cx.fillRect(0,H/2,W,H/2);
+    const now=Date.now();
+
+    // ── Ceiling / floor ──
+    cx.fillStyle='#07040a';cx.fillRect(0,0,W,H>>1);
+    cx.fillStyle='#100908';cx.fillRect(0,H>>1,W,H>>1);
+
     const zB=new Float32Array(W);
     const pL=Math.tan(HFOV),sinD=Math.sin(p.dir),cosD=Math.cos(p.dir);
+    // Compute torch glow: find nearest torch tiles
+    let torchGlow=0;
+    for(let ty=Math.max(0,(p.y|0)-3);ty<Math.min(mH,(p.y|0)+4);ty++){
+      for(let tx=Math.max(0,(p.x|0)-3);tx<Math.min(mW,(p.x|0)+4);tx++){
+        if(map[ty][tx]===T.TORCH){
+          const d2=(tx+0.5-p.x)**2+(ty+0.5-p.y)**2;
+          if(d2<9)torchGlow+=Math.max(0,1-d2/9)*0.6;
+        }
+      }
+    }
+    torchGlow=Math.min(0.5,torchGlow);
+
+    // ── Raycasting walls ──
     for(let col=0;col<W;col++){
-      const cx2=(2*col/W)-1;
-      const rdx=cosD+(-sinD)*pL*cx2,rdy=sinD+cosD*pL*cx2;
+      const camX=(2*col/W)-1;
+      const rdx=cosD+(-sinD)*pL*camX,rdy=sinD+cosD*pL*camX;
       let mx=p.x|0,my=p.y|0;
       const ddx=rdx===0?1e30:Math.abs(1/rdx),ddy=rdy===0?1e30:Math.abs(1/rdy);
       let sX,sY,stX,stY;
@@ -786,67 +803,216 @@ const R=(()=>{
       }
       if(hit!==1){zB[col]=1e30;continue;}
       const dist=side===0?(mx-p.x+(1-stX)/2)/rdx:(my-p.y+(1-stY)/2)/rdy;
-      zB[col]=dist;wallStrip(col,H/dist|0,dist,side,tile);
+      zB[col]=dist;
+      // ── Wall strip ──
+      const wh=H/dist|0;
+      const top=Math.max(0,(H-wh)>>1),bot=Math.min(H,(H+wh)>>1);
+      if(bot<=top)continue;
+      const fog=Math.min(1,dist*(G.dungeon?.fog||0.036));
+      const br=Math.max(0.06,1-fog+torchGlow*0.5)*(side===0?1:0.76);
+      let r=74,g=58,b=42;
+      if(tile===T.DOOR){r=120;g=85;b=30;}
+      else if(tile===T.PILLAR){r=58;g=58;b=72;}
+      else if(tile===T.SECRET){r=58;g=56;b=54;}
+      else if(tile===T.TORCH){
+        // Torch wall: bright orange glow
+        const flk=0.85+Math.sin(now*.012+col*.3)*.15;
+        r=220;g=130;b=20;
+        cx.fillStyle=`rgb(${r*br*flk|0},${g*br*flk|0},${b*br*flk|0})`;
+        cx.fillRect(col,top,1,bot-top);
+        continue;
+      }
+      cx.fillStyle=`rgb(${r*br|0},${g*br|0},${b*br|0})`;
+      cx.fillRect(col,top,1,bot-top);
+      // Brick mortar
+      if(wh>18){const bh=Math.max(5,wh/5|0);for(let by=top;by<bot;by+=bh){if(((col+((by/bh|0)%2)*12)&15)<14&&by+bh-1<bot){cx.fillStyle=`rgba(0,0,0,${0.33*br})`;cx.fillRect(col,by+bh-1,1,1);}}}
     }
-    // ── Floor sprites: torches, water, traps, chests (non-wall tiles visible from floor) ──
-    const floorSprites=[];
-    for(let fy=0;fy<mH;fy++){
-      for(let fx=0;fx<mW;fx++){
-        const ft=map[fy][fx];
-        if(ft===T.TORCH||ft===T.WATER||ft===T.PORTAL){
-          const sx=fx+0.5, sy=fy+0.5;
-          const fdx=sx-p.x, fdy=sy-p.y;
-          floorSprites.push({x:sx,y:sy,icon:TM[ft].icon,dist:fdx*fdx+fdy*fdy});
-        }
+
+    // ── Sprites (enemies, drops, floor tiles) ──
+    // CORRECT Wolfenstein/DOOM sprite projection:
+    //   transform to camera space, then:
+    //   screenX = W/2 * (1 + (camSpaceX/camSpaceZ) / planeLen)
+    const sprites=[];
+    // Enemies
+    G.enemies.forEach(e=>{if(e.alive){const dx=e.x-p.x,dy=e.y-p.y;sprites.push({x:e.x,y:e.y,icon:'enemy',ref:e,dist2:dx*dx+dy*dy});}});
+    // Dropped items
+    G.drops.forEach(d=>{const dx=d.x-p.x,dy=d.y-p.y;sprites.push({x:d.x,y:d.y,icon:'item',ref:d,dist2:dx*dx+dy*dy});});
+    // Floor features (torch, water)
+    for(let fy=0;fy<mH;fy++)for(let fx=0;fx<mW;fx++){
+      const ft=map[fy][fx];
+      if(ft===T.TORCH||ft===T.WATER||ft===T.PORTAL){
+        const sx=fx+0.5,sy=fy+0.5,dx=sx-p.x,dy=sy-p.y;
+        sprites.push({x:sx,y:sy,icon:'floor',tileType:ft,dist2:dx*dx+dy*dy});
       }
     }
-    // Also enemy drops and live enemies
-    G.enemies.forEach(e=>{if(e.alive)floorSprites.push({x:e.x,y:e.y,icon:e.icon,dist:(e.x-p.x)**2+(e.y-p.y)**2});});
-    G.drops.forEach(d=>{const dx=d.x-p.x,dy=d.y-p.y;floorSprites.push({x:d.x,y:d.y,icon:d.item.icon,dist:dx*dx+dy*dy});});
-    floorSprites.sort((a,b)=>b.dist-a.dist);
+    sprites.sort((a,b)=>b.dist2-a.dist2);
 
-    // Camera plane vectors (perpendicular to view direction)
-    const planeX = -sinD * pL;
-    const planeY =  cosD * pL;
-    // det of camera matrix = pL (always positive)
-    const det = pL;
-
-    floorSprites.forEach(s=>{
-      const sdx = s.x - p.x;
-      const sdy = s.y - p.y;
-      // Transform to camera space using inverse camera matrix
-      // invMatrix = (1/det) * [[planeY, -planeX],[-sinD, cosD]]
-      const transformX = (planeY * sdx - planeX * sdy) / det;
-      const transformY = (-sinD * sdx + cosD * sdy) / det;
-      // transformY = depth (must be > 0 = in front)
-      if(transformY <= 0.1) return;
-      // Screen X position
-      const sprScreenX = Math.floor((W / 2) * (1 + transformX / transformY));
-      const sprH = Math.max(1, Math.abs(Math.floor(H / transformY)));
-      const drawY1 = Math.max(0, (H - sprH) >> 1);
-      const drawY2 = Math.min(H, (H + sprH) >> 1);
-      const drawX1 = Math.max(0, sprScreenX - (sprH >> 1));
-      const drawX2 = Math.min(W, sprScreenX + (sprH >> 1));
-      if(drawX2 <= drawX1) return;
-      // Z-buffer: skip if wall is closer
+    sprites.forEach(s=>{
+      const dx=s.x-p.x,dy=s.y-p.y;
+      // Rotate into camera space
+      // camX =  cosD*dx + sinD*dy   (right axis)
+      // camZ = -sinD*dx + cosD*dy   (forward axis = depth)
+      const camX =  cosD*dx + sinD*dy;
+      const camZ = -sinD*dx + cosD*dy;
+      if(camZ<=0.05)return; // behind camera
+      // Screen X: project with FOV
+      const screenX=Math.floor(W/2*(1+(camX/pL)/camZ));
+      const sprH=Math.max(1,Math.abs(H/camZ|0));
+      const drawY1=Math.max(0,(H-sprH)>>1);
+      const drawY2=Math.min(H,(H+sprH)>>1);
+      const drawX1=Math.max(0,screenX-(sprH>>1));
+      const drawX2=Math.min(W,screenX+(sprH>>1));
+      if(drawX2<=drawX1)return;
+      // Z-buffer
       let vis=false;
-      for(let sx2=drawX1;sx2<drawX2;sx2++){if(zB[sx2]>transformY){vis=true;break;}}
-      if(!vis) return;
-      const fog=Math.min(0.9, transformY*(G.dungeon?.fog||0.036));
-      cx.globalAlpha=Math.max(0.12,1-fog);
-      const fs=Math.max(10,Math.min(sprH,60));
-      cx.font=`${fs}px serif`;
-      cx.textAlign='center';
-      cx.textBaseline='middle';
-      cx.fillText(s.icon, sprScreenX, (drawY1+drawY2)>>1);
+      for(let x=drawX1;x<drawX2;x++){if(zB[x]>camZ){vis=true;break;}}
+      if(!vis)return;
+      const fog=Math.min(0.88,camZ*(G.dungeon?.fog||0.036));
+      const alpha=Math.max(0.1,1-fog);
+      const midY=(drawY1+drawY2)>>1;
+      const size=Math.max(4,Math.min(sprH,W>>1));
+
+      cx.globalAlpha=alpha;
+
+      if(s.icon==='floor'){
+        // Procedural textures — no emoji
+        if(s.tileType===T.TORCH){
+          drawTorch(cx,screenX,midY,size,now);
+        } else if(s.tileType===T.WATER){
+          drawWater(cx,screenX,midY,size,now,drawX1,drawX2,drawY1,drawY2);
+        } else if(s.tileType===T.PORTAL){
+          drawPortal(cx,screenX,midY,size,now);
+        }
+      } else if(s.icon==='enemy'){
+        drawEnemy(cx,s.ref,screenX,midY,size,now);
+      } else if(s.icon==='item'){
+        drawDropItem(cx,s.ref,screenX,midY,size);
+      }
       cx.globalAlpha=1;
     });
-    // Weapon bob
-    if(G.player.eq.weapon){const wd=ITEMS.find(i=>i.id===G.player.eq.weapon.id);if(wd){const bob=Math.sin(Date.now()*.004)*3;cx.font=`${H*.16|0}px serif`;cx.textAlign='right';cx.textBaseline='bottom';cx.globalAlpha=.88;cx.fillText(wd.icon,W-3,H-3+bob);cx.globalAlpha=1;}}
-    // Vignette
+
+    // ── Weapon ──
+    if(G.player.eq.weapon){
+      const wd=ITEMS.find(i=>i.id===G.player.eq.weapon.id);
+      if(wd){const bob=Math.sin(now*.004)*3;cx.font=`${H*.16|0}px serif`;cx.textAlign='right';cx.textBaseline='bottom';cx.globalAlpha=.88;cx.fillText(wd.icon,W-3,H-3+bob);cx.globalAlpha=1;}
+    }
+    // ── Torch glow overlay ──
+    if(torchGlow>0.02){
+      cx.fillStyle=`rgba(200,100,0,${torchGlow*0.18})`;
+      cx.fillRect(0,0,W,H);
+    }
+    // ── Vignette ──
     const vg=cx.createRadialGradient(W/2,H/2,H*.16,W/2,H/2,H*.84);
-    vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,`rgba(0,0,0,${.54+Math.sin(Date.now()*.007)*.06})`);
+    vg.addColorStop(0,'rgba(0,0,0,0)');
+    vg.addColorStop(1,`rgba(0,0,0,${.52+Math.sin(now*.007)*.05})`);
     cx.fillStyle=vg;cx.fillRect(0,0,W,H);
+  }
+
+  // ── Procedural sprite drawers ──
+  function drawTorch(cx,x,y,size,now){
+    const s=size>>1;
+    // Base: dark pole
+    cx.fillStyle='#3a2010';
+    cx.fillRect(x-2,y+s*.2,4,s*.6);
+    // Flame particles
+    for(let i=0;i<6;i++){
+      const flk=Math.sin(now*.02+i*1.3)*.4;
+      const fx2=x+(flk*s*.5)|0;
+      const fy2=y-s*.3-i*s*.1;
+      const fr=Math.max(2,s*.3-i*s*.04)|0;
+      const heat=1-i/6;
+      cx.fillStyle=`rgba(${255*heat|0},${(140*heat)|0},0,${0.85-i*.12})`;
+      cx.beginPath();cx.arc(fx2,fy2,fr,0,Math.PI*2);cx.fill();
+    }
+    // Glow halo
+    const gl=cx.createRadialGradient(x,y-s*.2,1,x,y-s*.2,s*.9);
+    gl.addColorStop(0,'rgba(255,160,0,0.35)');
+    gl.addColorStop(1,'rgba(255,80,0,0)');
+    cx.fillStyle=gl;cx.beginPath();cx.arc(x,y-s*.2,s*.9,0,Math.PI*2);cx.fill();
+  }
+
+  function drawWater(cx,x,y,size,now,x1,x2,y1,y2){
+    const w2=x2-x1, h2=y2-y1;
+    if(w2<2||h2<2)return;
+    // Animated water gradient
+    for(let row=0;row<h2;row++){
+      const fy=(row/h2);
+      const wave=Math.sin(now*.003+fy*8+x*.05)*.5+.5;
+      const r=(10+wave*20)|0;
+      const g=(40+wave*40)|0;
+      const b=(120+wave*80)|0;
+      cx.fillStyle=`rgb(${r},${g},${b})`;
+      cx.fillRect(x1,y1+row,w2,1);
+    }
+    // Shimmer lines
+    for(let i=0;i<3;i++){
+      const wx=x1+(w2*(.2+i*.3+Math.sin(now*.004+i)*0.1))|0;
+      const wy=y1+(h2*(.3+Math.sin(now*.005+i*2)*.15))|0;
+      cx.fillStyle='rgba(200,230,255,0.4)';
+      cx.fillRect(wx,wy,Math.max(2,w2*.15)|0,1);
+    }
+  }
+
+  function drawPortal(cx,x,y,size,now){
+    const r=size*.45;
+    const pulse=0.85+Math.sin(now*.008)*.15;
+    for(let ring=3;ring>=0;ring--){
+      const rr=r*(1-ring*.18)*pulse;
+      const hue=ring*30;
+      cx.strokeStyle=`hsla(${260+hue},100%,${50+ring*10}%,${0.7-ring*.15})`;
+      cx.lineWidth=Math.max(1,(size*.08-ring*.01)|0);
+      cx.beginPath();cx.arc(x,y,rr,0,Math.PI*2);cx.stroke();
+    }
+  }
+
+  function drawEnemy(cx,e,x,y,size,now){
+    // Draw enemy as coloured silhouette + health bar
+    const s2=size>>1;
+    // Body color per type
+    const colors={goblin:'#2a6a1a',skeleton:'#c8c0a0',orc:'#3a6a0a',spider:'#1a1a1a',bat:'#2a1a3a',troll:'#4a3020'};
+    const col=colors[e.typeId]||'#446644';
+    // Shadow
+    cx.fillStyle='rgba(0,0,0,0.4)';
+    cx.beginPath();cx.ellipse(x,y+s2*.7,s2*.5,s2*.15,0,0,Math.PI*2);cx.fill();
+    // Body silhouette
+    cx.fillStyle=col;
+    cx.fillRect(x-s2*.38|0,y-s2*.6|0,s2*.76|0,s2*1.1|0);
+    // Head
+    cx.beginPath();cx.arc(x,y-s2*.65,s2*.28,0,Math.PI*2);cx.fill();
+    // Eyes (red dots)
+    if(e.state==='chase'){
+      cx.fillStyle='#ff2200';
+      cx.beginPath();cx.arc(x-s2*.1,y-s2*.68,Math.max(1,s2*.07),0,Math.PI*2);cx.fill();
+      cx.beginPath();cx.arc(x+s2*.1,y-s2*.68,Math.max(1,s2*.07),0,Math.PI*2);cx.fill();
+    }
+    // Boss crown
+    if(e.boss){
+      cx.fillStyle='#f0c040';
+      cx.fillRect(x-s2*.35|0,y-s2*.95|0,s2*.7|0,s2*.15|0);
+    }
+    // Health bar above
+    if(e.hp>0){
+      const base=e.hpMax||(ENEMIES.find(x2=>x2.id===e.typeId)?.hp||20);
+      const pct=e.hp/base;
+      const bw=Math.max(12,size*.8)|0, bh=Math.max(2,size*.06)|0;
+      cx.fillStyle='#2a0000';cx.fillRect(x-(bw>>1),y-s2-bh-2,bw,bh);
+      cx.fillStyle=pct>0.5?'#44cc44':pct>0.25?'#cccc00':'#cc2200';
+      cx.fillRect(x-(bw>>1),y-s2-bh-2,(bw*pct)|0,bh);
+    }
+  }
+
+  function drawDropItem(cx,drop,x,y,size){
+    const s2=size>>1;
+    // Floating item: small glowing box
+    const bob=Math.sin(Date.now()*.003)*2;
+    cx.fillStyle='rgba(200,150,12,0.15)';
+    cx.beginPath();cx.arc(x,y+bob,s2*.55,0,Math.PI*2);cx.fill();
+    cx.strokeStyle='rgba(200,150,12,0.6)';cx.lineWidth=1;
+    cx.beginPath();cx.arc(x,y+bob,s2*.55,0,Math.PI*2);cx.stroke();
+    // Item icon small
+    const fs=Math.max(8,s2*.8)|0;
+    cx.font=`${fs}px serif`;cx.textAlign='center';cx.textBaseline='middle';
+    cx.fillText(drop.item.icon,x,y+bob);
   }
 
   function minimap(mc,map,p){
@@ -1004,7 +1170,14 @@ function tickAI(dt){
     }
   });
   if(G.player.poison){G.player.poisonT-=dt;if(G.player.poisonT<=0){G.player.poisonT=2;G.player.hp=Math.max(1,G.player.hp-1);log('☠️ Gift −1','dmg');updateHUD();}}
-  G.drops=G.drops.filter(d=>{const dx=d.x-p.x,dy=d.y-p.y;if(dx*dx+dy*dy<0.5){if(addInv(d.item)){log(`🎁 ${d.item.name}`,'loot');return false;}}return true;});
+  // Auto pickup when very close
+  G.drops=G.drops.filter(d=>{
+    const dx=d.x-p.x,dy=d.y-p.y;
+    if(dx*dx+dy*dy<0.8){
+      if(addInv(d.item)){log('🎁 '+d.item.name,'loot');updateHUD();return false;}
+    }
+    return true;
+  });
 }
 
 // ════════════════════════════════════════════════════════
@@ -1060,7 +1233,7 @@ function loop(ts){
 
 function startGame(){
   if(!G.dungeon)G.dungeon=DEMO;
-  if(!G.enemies.length){G.dungeon.enemies.forEach((es,i)=>{const def=ENEMIES.find(e=>e.id===es.type);if(!def)return;G.enemies.push({...def,typeId:def.id,x:es.x,y:es.y,hp:def.hp,alive:true,state:'idle',atkT:1.5,uid:i});});}
+  if(!G.enemies.length){G.dungeon.enemies.forEach((es,i)=>{const def=ENEMIES.find(e=>e.id===es.type);if(!def)return;G.enemies.push({...def,typeId:def.id,x:es.x,y:es.y,hp:def.hp,hpMax:def.hp,alive:true,state:'idle',atkT:1.5,uid:i});});}
 
   // 1. Switch to game screen
   showScr('S_game');
@@ -1084,6 +1257,29 @@ function startGame(){
     log('⚔️ Du betrittst die Katakomben…');
     log('💡 Tipp: Angriff-Button, wenn Gegner nah!');
   }));
+}
+
+function handleViewTap(){
+  if(!G.player||!G.dungeon)return;
+  const p=G.player;
+  // 1. nearest alive enemy within 3 tiles?
+  const enemies=G.enemies.filter(e=>e.alive);
+  let nearest=null,nearDist=9999;
+  enemies.forEach(e=>{const d=(e.x-p.x)**2+(e.y-p.y)**2;if(d<nearDist){nearDist=d;nearest=e;}});
+  if(nearest&&nearDist<9){G.target=nearest;doAttack(nearest);return;}
+  // 2. nearest drop within 2 tiles?
+  let nearDrop=null,dropDist=9999;
+  G.drops.forEach(d=>{const dist2=(d.x-p.x)**2+(d.y-p.y)**2;if(dist2<dropDist){dropDist=dist2;nearDrop=d;}});
+  if(nearDrop&&dropDist<4){
+    if(addInv(nearDrop.item)){
+      log('🎁 '+nearDrop.item.name,'loot');
+      G.drops=G.drops.filter(d=>d!==nearDrop);
+      updateHUD();
+    }
+    return;
+  }
+  // 3. interact with facing tile
+  interact();
 }
 
 // ════════════════════════════════════════════════════════
@@ -1151,6 +1347,10 @@ function bindControls(){
     if(near&&(near.x-p.x)**2+(near.y-p.y)**2<8){G.target=near;doAttack(near);}else popup('Kein Feind in Reichweite!',1200);
   });
   $('actInt').addEventListener('click', interact);
+
+  // Tap on viewport canvas: attack nearest enemy OR pick up nearest item
+  $('gameCanvas').addEventListener('click', ()=>handleViewTap());
+  $('gameCanvas').addEventListener('touchend', e=>{e.preventDefault();handleViewTap();},{passive:false});
   $('actSpl').addEventListener('click',openSpellPicker);
   $('spellClose').addEventListener('click',()=>$('O_spell').classList.remove('on'));
   $('actPot').addEventListener('click',usePotion);
@@ -1295,10 +1495,10 @@ const ED=(()=>{
 
   let _tapT=null;
   function bindEv(){
-    cv.addEventListener('mousedown',e=>{drawing=true;});
-    cv.addEventListener('mousemove',e=>{if(drawing)paint(e);});
-    cv.addEventListener('mouseup',e=>{drawing=false;});
-    cv.addEventListener('click',e=>{onTap(e);});
+    let _mTap=false;
+    cv.addEventListener('mousedown',e=>{drawing=true;_mTap=true;});
+    cv.addEventListener('mousemove',e=>{if(drawing){paint(e);_mTap=false;}});
+    cv.addEventListener('mouseup',e=>{drawing=false;if(_mTap){onTap(e);}_mTap=false;});
     cv.addEventListener('touchstart',e=>{e.preventDefault();_tapT=Date.now();drawing=true;},{passive:false});
     cv.addEventListener('touchmove',e=>{e.preventDefault();_tapT=null;if(drawing)paint(e);},{passive:false});
     cv.addEventListener('touchend',e=>{
